@@ -10,3 +10,7 @@ export type { MessageInputProps } from './components/MessageInput/types';
 
 export { default as Chat } from './components/Chat';
 export type { ChatProps } from './components/Chat/types';
+
+// Loading components
+export { default as SplashLoading } from './components/Loading/SplashLoading';
+export type { SplashLoadingProps } from './components/Loading/SplashLoading';

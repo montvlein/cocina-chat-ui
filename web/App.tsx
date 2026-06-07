@@ -1,6 +1,6 @@
 import { createSignal, onMount, Show, createMemo } from 'solid-js'
 import { ApiClient, WSManager, messageStore } from '@cocina/core'
-import { Chat } from '@cocina/ui'
+import { Chat, SplashLoading } from '@cocina/ui'
 
 interface AppState {
   isAuthenticated: boolean
@@ -134,7 +134,7 @@ function App() {
         isAuthenticated: true,
         user,
         token,
-        loading: false,
+        loading: true,
       })
 
       connectWebSocket(token)
@@ -232,7 +232,7 @@ function App() {
   }
 
   return (
-    <Show when={!state().loading} fallback={<div style="text-align:center;padding:50px">Loading...</div>}>
+    <Show when={!state().loading} fallback={<SplashLoading />}>
       <Show
         when={state().isAuthenticated}
         fallback={
