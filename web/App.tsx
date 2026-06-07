@@ -134,7 +134,7 @@ function App() {
         isAuthenticated: true,
         user,
         token,
-        loading: true,
+        loading: false,
       })
 
       connectWebSocket(token)
