@@ -3,17 +3,38 @@ import type { Message } from '../types'
 import ApiClient from '../api/client'
 
 interface MessageStoreState {
-  messages: Record<string, Message[]>  // channel_id → mensajes
-  pending: Record<string, Message>     // local_id → msg pendiente
+  messages: Record<string, Message[]>
+  pending: Record<string, Message>
 }
 
-// Create a singleton store instance
+interface ChannelMeta {
+  hasMore: boolean
+  isLoading: boolean
+}
+
+function sortMessagesAsc(messages: Message[]): Message[] {
+  return [...messages].sort((a, b) => {
+    const aTime = new Date(a.createdAt).getTime()
+    const bTime = new Date(b.createdAt).getTime()
+    return aTime - bTime
+  })
+}
+
+function mergeMessages(existing: Message[], incoming: Message[]): Message[] {
+  const byId = new Map<string, Message>()
+  for (const msg of [...existing, ...incoming]) {
+    byId.set(msg.id, msg)
+  }
+  return sortMessagesAsc(Array.from(byId.values()))
+}
+
 class MessageStore {
   private state: MessageStoreState = {
     messages: {},
     pending: {},
   }
 
+  private channelMeta: Record<string, ChannelMeta> = {}
   private apiClient?: ApiClient
 
   setApiClient(client: ApiClient): void {
@@ -24,11 +45,23 @@ class MessageStore {
     return this.state
   }
 
-  // UI optimista: el mensaje aparece ANTES de que el servidor responda
-  async sendMessage(channelID: string, content: string, contentType = 'text', senderId?: string): Promise<Message | null> {
+  getHasMore(channelId: string): boolean {
+    return this.channelMeta[channelId]?.hasMore ?? false
+  }
+
+  isLoadingHistory(channelId: string): boolean {
+    return this.channelMeta[channelId]?.isLoading ?? false
+  }
+
+  async sendMessage(
+    channelID: string,
+    content: string,
+    contentType = 'text',
+    senderId?: string,
+    senderName?: string,
+  ): Promise<Message | null> {
     const localID = crypto.randomUUID()
 
-    // 1. Agregar al store con estado "pending"
     const optimisticMsg: Message = {
       id: localID,
       channelId: channelID,
@@ -38,9 +71,9 @@ class MessageStore {
       createdAt: new Date(),
       isRead: false,
       senderId: senderId || '',
+      senderName: senderName || '',
     }
 
-    // Update state
     this.state.messages = {
       ...this.state.messages,
       [channelID]: [...(this.state.messages[channelID] || []), optimisticMsg],
@@ -52,20 +85,21 @@ class MessageStore {
         throw new Error('API client not initialized')
       }
 
-      // 2. Enviar al servidor
       const saved = await this.apiClient.sendMessage(channelID, content, contentType)
+      const enriched = {
+        ...saved,
+        senderName: saved.senderName || senderName || '',
+      }
 
-      // 3. Reemplazar el optimistic con el real (tiene global_id, timestamp real)
       this.state.messages = {
         ...this.state.messages,
         [channelID]: this.state.messages[channelID]
-          .map(m => m.id === localID ? saved : m),
+          .map(m => m.id === localID ? enriched : m),
       }
       delete this.state.pending[localID]
 
-      return saved
+      return enriched
     } catch (error) {
-      // 4. Si falla: marcar como error, permitir reintentar
       this.state.messages = {
         ...this.state.messages,
         [channelID]: this.state.messages[channelID]
@@ -77,52 +111,103 @@ class MessageStore {
     }
   }
 
-  // Load message history from backend
-  async loadHistory(channelId?: string, limit = 50): Promise<Message[]> {
+  async loadHistory(channelId: string, limit = 50): Promise<Message[]> {
     if (!this.apiClient) {
       throw new Error('API client not initialized')
     }
 
-    const response = await this.apiClient.getMessageHistory(channelId, limit)
-
-    // Update store with loaded messages
-    if (channelId && response.messages.length > 0) {
-      this.state.messages[channelId] = [...response.messages]
+    this.channelMeta[channelId] = {
+      hasMore: this.channelMeta[channelId]?.hasMore ?? false,
+      isLoading: true,
     }
 
-    return response.messages
+    try {
+      const response = await this.apiClient.getMessageHistory(channelId, limit)
+      const pending = Object.values(this.state.pending).filter(m => m.channelId === channelId)
+      this.state.messages[channelId] = mergeMessages(response.messages, [
+        ...(this.state.messages[channelId] || []),
+        ...pending,
+      ])
+
+      this.channelMeta[channelId] = {
+        hasMore: response.hasMore,
+        isLoading: false,
+      }
+
+      return this.state.messages[channelId]
+    } catch (error) {
+      this.channelMeta[channelId] = {
+        hasMore: this.channelMeta[channelId]?.hasMore ?? false,
+        isLoading: false,
+      }
+      throw error
+    }
   }
 
-  // Handler de evento WS: mensaje recibido de otro usuario
+  async loadMoreHistory(channelId: string, limit = 50): Promise<Message[]> {
+    if (!this.apiClient) {
+      throw new Error('API client not initialized')
+    }
+
+    const meta = this.channelMeta[channelId]
+    if (!meta?.hasMore || meta.isLoading) {
+      return this.state.messages[channelId] || []
+    }
+
+    const current = this.state.messages[channelId] || []
+    const oldestId = current[0]?.id
+    if (!oldestId) {
+      return current
+    }
+
+    this.channelMeta[channelId] = { ...meta, isLoading: true }
+
+    try {
+      const response = await this.apiClient.getMessageHistory(channelId, limit, oldestId)
+      this.state.messages[channelId] = mergeMessages(current, response.messages)
+
+      this.channelMeta[channelId] = {
+        hasMore: response.hasMore,
+        isLoading: false,
+      }
+
+      return this.state.messages[channelId]
+    } catch (error) {
+      this.channelMeta[channelId] = {
+        hasMore: meta.hasMore,
+        isLoading: false,
+      }
+      throw error
+    }
+  }
+
   onMessageNew(msg: Message): void {
+    const channelId = msg.channelId || ''
+    const existing = this.state.messages[channelId] || []
+    if (existing.some(m => m.id === msg.id)) return
+
     this.state.messages = {
       ...this.state.messages,
-      [msg.channelId || '']: [...(this.state.messages[msg.channelId || ''] || []), msg],
+      [channelId]: [...existing, msg],
     }
-
-    // Notificar al servidor que fue entregado
-    // This would be handled by the WSManager
   }
 
-  // Get messages for a specific channel
   getMessages(channelId: string): Message[] {
     return this.state.messages[channelId] || []
   }
 
-  // Check if there are pending messages
   hasPending(): boolean {
     return Object.keys(this.state.pending).length > 0
   }
 
-  // Clear all state
   clear(): void {
     this.state = {
       messages: {},
       pending: {},
     }
+    this.channelMeta = {}
   }
 }
 
-// Export singleton instance
 export const messageStore = new MessageStore()
 export default messageStore

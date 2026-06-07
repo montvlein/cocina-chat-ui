@@ -9,4 +9,6 @@ export interface ChatProps {
   onSendMessage?: (content: string) => void;
   onSelectChannel?: (channelId: string) => void;
   isLoadingMessages?: boolean;
+  hasMoreMessages?: boolean;
+  onLoadMoreMessages?: () => void;
 }

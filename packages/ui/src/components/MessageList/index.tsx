@@ -19,11 +19,15 @@ const formatDateSeparator = (date: Date | string): string => {
 
 const MessageBubble: Component<{ message: Message; isOwn?: boolean }> = (props) => {
   const isOwn = () => props.isOwn ?? false;
-  
+  const senderLabel = () => {
+    if (isOwn()) return 'Tú';
+    return props.message.senderName || props.message.senderId?.slice(0, 8) || 'Usuario';
+  };
+
   return (
     <div class={`message ${isOwn() ? 'own-message' : ''} ${props.message.isSystem ? 'system-message' : ''}`}>
       <Show when={!props.message.isSystem}>
-        <span class="message-sender">{props.message.senderName}</span>
+        <span class="message-sender">{senderLabel()}</span>
       </Show>
       <p class="message-content">{props.message.content}</p>
       <span class="message-time">{formatTime(props.message.timestamp ?? props.message.createdAt ?? new Date())}</span>
@@ -46,8 +50,12 @@ const MessageList: Component<MessageListProps> = (props) => {
 
   return (
     <div class="message-list">
-      <Show when={props.isLoading}>
+      <Show when={props.isLoading && props.messages.length === 0}>
         <div class="loading-indicator">Cargando mensajes...</div>
+      </Show>
+
+      <Show when={props.isLoading && props.messages.length > 0}>
+        <div class="loading-indicator">Cargando mensajes anteriores...</div>
       </Show>
 
       <For each={grouped()}>

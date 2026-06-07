@@ -30,13 +30,45 @@ function App() {
 
   let wsManager: WSManager | null = null
   const [messagesRevision, setMessagesRevision] = createSignal(0)
+  const [historyRevision, setHistoryRevision] = createSignal(0)
 
   const refreshMessages = () => setMessagesRevision(v => v + 1)
+  const refreshHistory = () => setHistoryRevision(v => v + 1)
 
   const channelMessages = createMemo(() => {
     messagesRevision()
     return messageStore.getMessages(DEFAULT_CHANNEL.id)
   })
+
+  const historyState = createMemo(() => {
+    historyRevision()
+    return {
+      hasMore: messageStore.getHasMore(DEFAULT_CHANNEL.id),
+      isLoading: messageStore.isLoadingHistory(DEFAULT_CHANNEL.id),
+    }
+  })
+
+  const loadInitialMessages = async () => {
+    try {
+      await messageStore.loadHistory(DEFAULT_CHANNEL.id)
+    } catch (err) {
+      console.error('[Messages] Failed to load history:', err)
+    } finally {
+      refreshMessages()
+      refreshHistory()
+    }
+  }
+
+  const loadMoreMessages = async () => {
+    try {
+      await messageStore.loadMoreHistory(DEFAULT_CHANNEL.id)
+    } catch (err) {
+      console.error('[Messages] Failed to load more messages:', err)
+    } finally {
+      refreshMessages()
+      refreshHistory()
+    }
+  }
 
   // Helper to connect WebSocket after successful authentication
   const connectWebSocket = (token: string) => {
@@ -60,6 +92,7 @@ function App() {
         messageStore.onMessageNew({
           id: payload.id || crypto.randomUUID(),
           senderId: payload.sender_id || payload.senderId || '',
+          senderName: payload.sender_name || payload.senderName || '',
           receiverId: payload.receiver_id || payload.receiverId,
           channelId: payload.channel_id || payload.channelId || 'general',
           content: payload.content || '',
@@ -105,6 +138,7 @@ function App() {
       })
 
       connectWebSocket(token)
+      await loadInitialMessages()
     } catch (err) {
       console.error('[Auth] Auth check failed:', err)
       localStorage.removeItem('cocina_token')
@@ -132,6 +166,7 @@ function App() {
 
       // Connect WebSocket after successful login
       connectWebSocket(auth.accessToken)
+      await loadInitialMessages()
     } catch (err) {
       console.error('[Auth] Login failed:', err)
       alert('Login failed. Please check your credentials and server connection.')
@@ -157,6 +192,7 @@ function App() {
 
       // Connect WebSocket after successful registration
       connectWebSocket(auth.accessToken)
+      await loadInitialMessages()
     } catch (err) {
       console.error('[Auth] Registration failed:', err)
       alert('Registration failed. Please check your details.')
@@ -182,7 +218,14 @@ function App() {
   }
 
   const sendChatMessage = async (channelId: string, content: string) => {
-    const sendPromise = messageStore.sendMessage(channelId, content, 'text', state().user?.id)
+    const user = state().user
+    const sendPromise = messageStore.sendMessage(
+      channelId,
+      content,
+      'text',
+      user?.id,
+      user?.username || user?.displayName,
+    )
     refreshMessages()
     await sendPromise
     refreshMessages()
@@ -210,6 +253,9 @@ function App() {
             messages={channelMessages()}
             currentUserId={state().user?.id}
             onSendMessage={(content) => sendChatMessage(DEFAULT_CHANNEL.id, content)}
+            isLoadingMessages={historyState().isLoading}
+            hasMoreMessages={historyState().hasMore}
+            onLoadMoreMessages={loadMoreMessages}
           />
         </div>
       </Show>

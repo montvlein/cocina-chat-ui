@@ -140,7 +140,7 @@ class ApiClient {
     const params = new URLSearchParams()
     if (channelId) params.set('channel_id', channelId)
     if (limit) params.set('limit', String(limit))
-    if (cursor) params.set('cursor', cursor)
+    if (cursor) params.set('before', cursor)
 
     return this.request(`/api/v1/messages/history?${params.toString()}`)
   }

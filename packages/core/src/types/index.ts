@@ -19,6 +19,7 @@ export interface AuthResponse {
 export interface Message {
   id: string
   senderId: string
+  senderName?: string
   receiverId?: string
   channelId?: string
   content: string
