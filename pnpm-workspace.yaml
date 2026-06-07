@@ -1,0 +1,7 @@
+packages:
+  - 'packages/*'
+  - 'web'
+  - 'app'
+  - 'device'
+allowBuilds:
+  esbuild: true

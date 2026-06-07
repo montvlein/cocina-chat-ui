@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cocina Chat</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background-color: #f5f5f5;
+      color: #333;
+    }
+
+    .error-message {
+      display: none;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: #fff3f3;
+      color: #c0392b;
+      padding: 40px;
+      text-align: center;
+      z-index: 9999;
+    }
+
+    .error-message.visible {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .error-message h2 {
+      margin-bottom: 16px;
+      font-size: 24px;
+    }
+
+    .error-message pre {
+      background-color: #f8f9fa;
+      padding: 16px;
+      border-radius: 8px;
+      max-width: 600px;
+      overflow-x: auto;
+      font-size: 14px;
+      text-align: left;
+    }
+
+    .loading-message {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      text-align: center;
+      color: #666;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  
+  <!-- Error message container -->
+  <div class="error-message" id="errorMessage">
+    <h2>Error al cargar la aplicación</h2>
+    <p>Ha ocurrido un error mientras se cargaba el JavaScript:</p>
+    <pre id="errorDetails"></pre>
+    <p style="margin-top: 16px;">Por favor, verifica la consola del navegador (F12) para más detalles.</p>
+  </div>
+
+  <!-- Loading message -->
+  <div class="loading-message" id="loadingMessage">
+    <p>Cargando...</p>
+  </div>
+
+  <script type="module" src="/main.tsx"></script>
+  
+  <script>
+    // Show error if JS fails to load or throws an error
+    window.addEventListener('error', function(e) {
+      const errorMessage = document.getElementById('errorMessage');
+      const errorDetails = document.getElementById('errorDetails');
+      
+      if (errorMessage && errorDetails) {
+        errorMessage.classList.add('visible');
+        errorDetails.textContent = e.message || 'Unknown error';
+      }
+    });
+
+    // Hide loading message after 5 seconds or when app loads
+    setTimeout(() => {
+      const loadingMessage = document.getElementById('loadingMessage');
+      if (loadingMessage) {
+        loadingMessage.style.display = 'none';
+      }
+    }, 5000);
+
+    // Hide loading when root has content
+    const observer = new MutationObserver(() => {
+      const root = document.getElementById('root');
+      if (root && root.children.length > 0) {
+        const loadingMessage = document.getElementById('loadingMessage');
+        if (loadingMessage) {
+          loadingMessage.style.display = 'none';
+        }
+        observer.disconnect();
+      }
+    });
+
+    const root = document.getElementById('root');
+    if (root) {
+      observer.observe(root, { childList: true, subtree: true });
+    }
+  </script>
+</body>
+</html>
