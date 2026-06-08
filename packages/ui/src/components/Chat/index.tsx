@@ -69,6 +69,9 @@ const Chat: Component<ChatProps> = (props) => {
     <div class="chat-container">
       <ChannelList
         channels={props.channels}
+        organizations={props.organizations}
+        activeOrgId={props.activeOrgId}
+        onSelectOrg={props.onSelectOrg}
         selectedChannelId={props.channel.id}
         onSelectChannel={props.onSelectChannel}
         currentUser={props.currentUser}

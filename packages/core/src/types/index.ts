@@ -36,6 +36,8 @@ export interface MessageHistoryResponse {
   cursor?: string
 }
 
+export type { Organization, OrgMembership, Workspace, ApiChannel, ApiEnvelope } from './org'
+
 export interface WSMessage {
   op: string
   payload: Record<string, unknown>

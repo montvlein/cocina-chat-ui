@@ -68,6 +68,37 @@ body {
   user-select: none;
 }
 .org-selector:hover { background: var(--bg3); }
+.org-selector.open { background: var(--bg3); }
+.org-selector { position: relative; }
+
+.org-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  background: var(--bg3);
+  border: 1px solid var(--line2);
+  border-radius: var(--r);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  z-index: 50;
+  overflow: hidden;
+  padding: 4px 0;
+}
+
+.org-menu-item {
+  width: 100%;
+  display: block;
+  padding: 8px 12px;
+  background: none;
+  border: none;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.org-menu-item:hover { background: var(--bg4); }
+.org-menu-item.active { color: var(--accent2); }
 
 .org-avatar {
   width: 28px;

@@ -1,6 +1,13 @@
 import { createSignal, onMount, Show, createMemo } from 'solid-js'
-import { ApiClient, WSManager, messageStore, resolveDmChannelId, isDmChannel, otherUserInDmChannel } from '@cocina/core'
-import { Chat, SplashLoading, type UserPresenceStatus } from '@cocina/ui'
+import {
+  ApiClient,
+  WSManager,
+  messageStore,
+  type ApiChannel,
+  type OrgMembership,
+  type Workspace,
+} from '@cocina/core'
+import { Chat, SplashLoading, type OrganizationOption, type UserPresenceStatus } from '@cocina/ui'
 
 interface AppState {
   isAuthenticated: boolean
@@ -9,25 +16,60 @@ interface AppState {
   loading: boolean
 }
 
-// Channel interface for both regular channels and DMs
 interface Channel {
   id: string
   name: string
+  description?: string
   isDirectMessage?: boolean
-  participantId?: string // For DMs, the other participant's ID
+  participantId?: string
 }
 
-// Server configuration - adjust based on your setup
 const SERVER_CONFIG = {
   httpUrl: import.meta.env.VITE_API_URL || 'http://localhost:8090',
   wsUrl: import.meta.env.VITE_WS_URL || 'ws://localhost:8090',
 }
 
-const DEFAULT_CHANNEL = { id: 'general', name: 'General', description: 'Canal principal de la organización' }
+const STORAGE_KEYS = {
+  activeOrgId: 'cocina_active_org_id',
+  activeWorkspaceId: 'cocina_active_workspace_id',
+  activeChannelId: 'cocina_active_channel_id',
+}
 
 function parsePresence(status?: string): UserPresenceStatus {
   if (status === 'offline' || status === 'dnd') return status
   return 'available'
+}
+
+function normalizeApiBaseUrl(serverUrl?: string): string {
+  const raw = (serverUrl || SERVER_CONFIG.httpUrl).replace(/\/$/, '')
+  return raw.replace(/\/api\/v1$/, '')
+}
+
+function resolveWsUrl(httpBaseUrl: string): string {
+  const base = normalizeApiBaseUrl(httpBaseUrl)
+  if (import.meta.env.VITE_WS_URL) {
+    return import.meta.env.VITE_WS_URL
+  }
+  return base.replace(/^http/, 'ws')
+}
+
+function mapApiChannel(ch: ApiChannel): Channel {
+  const isDM = ch.type === 'dm'
+  return {
+    id: ch.id,
+    name: isDM ? (ch.participantName || ch.name || 'Usuario') : ch.name,
+    description: ch.description,
+    isDirectMessage: isDM,
+    participantId: ch.participantId,
+  }
+}
+
+function mapOrgMembership(m: OrgMembership): OrganizationOption {
+  return {
+    id: m.org.id,
+    name: m.org.name,
+    serverUrl: m.org.serverUrl,
+  }
 }
 
 function App() {
@@ -42,14 +84,19 @@ function App() {
   })
 
   let wsManager: WSManager | null = null
+  let wsBaseUrl = SERVER_CONFIG.wsUrl
+
   const [messagesRevision, setMessagesRevision] = createSignal(0)
   const [historyRevision, setHistoryRevision] = createSignal(0)
-  
-  // Track active channels including DMs
-  const [channels, setChannels] = createSignal<Channel[]>([DEFAULT_CHANNEL])
-  const [selectedChannelId, setSelectedChannelId] = createSignal<string>(DEFAULT_CHANNEL.id)
+
+  const [organizations, setOrganizations] = createSignal<OrganizationOption[]>([])
+  const [activeOrgId, setActiveOrgId] = createSignal<string | undefined>()
+  const [activeWorkspaceId, setActiveWorkspaceId] = createSignal<string | undefined>()
+  const [channels, setChannels] = createSignal<Channel[]>([])
+  const [selectedChannelId, setSelectedChannelId] = createSignal<string>('')
   const [userStatus, setUserStatus] = createSignal<UserPresenceStatus>('available')
   const [memberPresence, setMemberPresence] = createSignal<Record<string, UserPresenceStatus>>({})
+  const [sessionLoading, setSessionLoading] = createSignal(false)
 
   const applyUserProfile = (user: any) => {
     if (user?.presenceStatus) {
@@ -63,105 +110,179 @@ function App() {
     }
   }
 
-  const handleStatusChange = async (status: UserPresenceStatus) => {
-    const userId = state().user?.id
-    setUserStatus(status)
-    if (userId) {
-      setMemberPresence(prev => ({ ...prev, [userId]: status }))
-    }
-
-    try {
-      await apiClient.updatePresence(status)
-      wsManager?.send('presence', { status })
-    } catch (err) {
-      console.error('[Presence] Failed to update status:', err)
-    }
-  }
-
   const refreshMessages = () => setMessagesRevision(v => v + 1)
   const refreshHistory = () => setHistoryRevision(v => v + 1)
 
-  // Get current channel info
   const currentChannel = createMemo(() => {
     messagesRevision()
-    return channels().find(c => c.id === selectedChannelId()) || DEFAULT_CHANNEL
+    const selected = selectedChannelId()
+    return channels().find(c => c.id === selected) || channels()[0] || {
+      id: '',
+      name: 'Cargando…',
+    }
   })
 
   const channelMessages = createMemo(() => {
     messagesRevision()
-    return messageStore.getMessages(selectedChannelId())
+    const id = selectedChannelId()
+    return id ? messageStore.getMessages(id) : []
   })
 
   const historyState = createMemo(() => {
     historyRevision()
+    const id = selectedChannelId()
+    if (!id) return { hasMore: false, isLoading: false }
     return {
-      hasMore: messageStore.getHasMore(selectedChannelId()),
-      isLoading: messageStore.isLoadingHistory(selectedChannelId()),
+      hasMore: messageStore.getHasMore(id),
+      isLoading: messageStore.isLoadingHistory(id),
     }
   })
 
-  const ensureDmChannel = (channelId: string, participantId: string, displayName: string) => {
+  const upsertChannel = (channel: Channel) => {
     setChannels(prev => {
-      if (prev.some(c => c.id === channelId)) return prev
-      return [...prev, {
-        id: channelId,
-        name: displayName || 'Usuario',
-        isDirectMessage: true,
-        participantId,
-      }]
+      if (prev.some(c => c.id === channel.id)) return prev
+      return [...prev, channel]
     })
   }
 
-  const loadConversations = async () => {
-    const currentUser = state().user
-    if (!currentUser?.id) return
+  const pickDefaultChannel = (list: Channel[], preferredId?: string): Channel | undefined => {
+    if (preferredId) {
+      const preferred = list.find(c => c.id === preferredId)
+      if (preferred) return preferred
+    }
+    const stored = localStorage.getItem(STORAGE_KEYS.activeChannelId)
+    if (stored) {
+      const fromStorage = list.find(c => c.id === stored)
+      if (fromStorage) return fromStorage
+    }
+    return list.find(c => !c.isDirectMessage) || list[0]
+  }
 
+  const loadWorkspaceChannels = async (workspaceId: string, preferredChannelId?: string) => {
+    const apiChannels = await apiClient.getChannels(workspaceId)
+    const mapped = apiChannels.map(mapApiChannel)
+    setChannels(mapped)
+
+    const defaultChannel = pickDefaultChannel(mapped, preferredChannelId)
+    if (defaultChannel) {
+      setSelectedChannelId(defaultChannel.id)
+      localStorage.setItem(STORAGE_KEYS.activeChannelId, defaultChannel.id)
+      await messageStore.loadHistory(defaultChannel.id)
+    } else {
+      setSelectedChannelId('')
+    }
+    refreshMessages()
+    refreshHistory()
+  }
+
+  const loadOrgSession = async (orgId: string, options?: { reconnect?: boolean; preferredChannelId?: string }) => {
+    const orgs = organizations()
+    const org = orgs.find(o => o.id === orgId) || orgs[0]
+    if (!org) return
+
+    setSessionLoading(true)
     try {
-      const conversations = await apiClient.getConversations()
-      const dmChannels: Channel[] = conversations.map(conv => ({
-        id: conv.channelId,
-        name: conv.username || 'Usuario',
-        isDirectMessage: true,
-        participantId: conv.otherUserId,
-      }))
+      const httpBase = normalizeApiBaseUrl(org.serverUrl)
+      apiClient.setBaseUrl(httpBase)
+      wsBaseUrl = resolveWsUrl(httpBase)
 
-      setChannels(prev => {
-        const existingIds = new Set(prev.map(c => c.id))
-        const merged = [...prev]
-        for (const dm of dmChannels) {
-          if (!existingIds.has(dm.id)) {
-            merged.push(dm)
-            existingIds.add(dm.id)
-          }
-        }
-        return merged
-      })
+      setActiveOrgId(org.id)
+      localStorage.setItem(STORAGE_KEYS.activeOrgId, org.id)
+
+      messageStore.clear()
+      refreshMessages()
+      refreshHistory()
+
+      const workspaces = await apiClient.getWorkspaces(org.id)
+      const storedWsId = localStorage.getItem(STORAGE_KEYS.activeWorkspaceId)
+      const workspace =
+        workspaces.find((w: Workspace) => w.id === storedWsId) ||
+        workspaces.find((w: Workspace) => w.isDefault) ||
+        workspaces[0]
+
+      if (!workspace) {
+        setChannels([])
+        setSelectedChannelId('')
+        return
+      }
+
+      setActiveWorkspaceId(workspace.id)
+      localStorage.setItem(STORAGE_KEYS.activeWorkspaceId, workspace.id)
+
+      await loadWorkspaceChannels(workspace.id, options?.preferredChannelId)
+
+      if (options?.reconnect && state().token) {
+        wsManager?.disconnect()
+        connectWebSocket(state().token!)
+      }
     } catch (err) {
-      console.error('[DM] Failed to load conversations:', err)
+      console.error('[Session] Failed to load org session:', err)
+    } finally {
+      setSessionLoading(false)
     }
   }
 
-  // Create a new DM channel with another user
+  const loadOrganizations = async (preferredOrgId?: string) => {
+    const memberships = await apiClient.getOrgs()
+    const orgOptions = memberships.map(mapOrgMembership)
+    setOrganizations(orgOptions)
+
+    const storedOrgId = localStorage.getItem(STORAGE_KEYS.activeOrgId)
+    const orgId =
+      preferredOrgId ||
+      (storedOrgId && orgOptions.some((o: OrganizationOption) => o.id === storedOrgId) ? storedOrgId : undefined) ||
+      orgOptions[0]?.id
+
+    if (orgId) {
+      await loadOrgSession(orgId, { reconnect: false })
+    }
+  }
+
+  const handleOrgSelect = async (orgId: string) => {
+    if (orgId === activeOrgId()) return
+    await loadOrgSession(orgId, { reconnect: true })
+  }
+
+  const refreshChannelsFromApi = async () => {
+    const workspaceId = activeWorkspaceId()
+    if (!workspaceId) return
+    try {
+      const apiChannels = await apiClient.getChannels(workspaceId)
+      const mapped = apiChannels.map(mapApiChannel)
+      setChannels(prev => {
+        const byId = new Map(prev.map(c => [c.id, c]))
+        for (const ch of mapped) {
+          byId.set(ch.id, ch)
+        }
+        return Array.from(byId.values())
+      })
+    } catch (err) {
+      console.error('[Channels] Failed to refresh:', err)
+    }
+  }
+
   const startPrivateChat = async (otherUserId: string, otherUsername: string) => {
-    const currentUser = state().user
-    if (!currentUser?.id) return
+    const workspaceId = activeWorkspaceId()
+    if (!workspaceId) return
 
-    const knownIds = channels().map(c => c.id)
-    const dmChannelId = resolveDmChannelId(currentUser.id, otherUserId, knownIds)
-
-    const existingDm = channels().find(c => c.id === dmChannelId)
-    if (existingDm) {
-      await handleChannelSelect(dmChannelId)
+    const existing = channels().find(c => c.isDirectMessage && c.participantId === otherUserId)
+    if (existing) {
+      await handleChannelSelect(existing.id)
       return
     }
 
-    ensureDmChannel(dmChannelId, otherUserId, otherUsername)
-    setSelectedChannelId(dmChannelId)
-
     try {
-      await messageStore.loadHistory(dmChannelId)
+      const dmChannel = await apiClient.createDm(workspaceId, [otherUserId])
+      const mapped = mapApiChannel({
+        ...dmChannel,
+        participantName: dmChannel.participantName || otherUsername,
+      })
+      upsertChannel(mapped)
+      setSelectedChannelId(mapped.id)
+      localStorage.setItem(STORAGE_KEYS.activeChannelId, mapped.id)
+      await messageStore.loadHistory(mapped.id)
     } catch (err) {
-      console.error('[DM] Failed to load history:', err)
+      console.error('[DM] Failed to create DM:', err)
     } finally {
       refreshMessages()
       refreshHistory()
@@ -169,8 +290,10 @@ function App() {
   }
 
   const loadInitialMessages = async () => {
+    const channelId = selectedChannelId()
+    if (!channelId) return
     try {
-      await messageStore.loadHistory(selectedChannelId())
+      await messageStore.loadHistory(channelId)
     } catch (err) {
       console.error('[Messages] Failed to load history:', err)
     } finally {
@@ -180,8 +303,10 @@ function App() {
   }
 
   const loadMoreMessages = async () => {
+    const channelId = selectedChannelId()
+    if (!channelId) return
     try {
-      await messageStore.loadMoreHistory(selectedChannelId())
+      await messageStore.loadMoreHistory(channelId)
     } catch (err) {
       console.error('[Messages] Failed to load more messages:', err)
     } finally {
@@ -190,36 +315,41 @@ function App() {
     }
   }
 
-  // Helper to connect WebSocket after successful authentication
   const connectWebSocket = (token: string) => {
     if (!token) return
 
     try {
-      console.log('[WS] Connecting with token...')
+      wsManager?.disconnect()
       wsManager = new WSManager()
 
       wsManager.connect({
-        serverUrl: SERVER_CONFIG.wsUrl,
+        serverUrl: wsBaseUrl,
         token,
       })
 
-      // Listen for the 'connected' event from WSManager (sent after identify)
-      wsManager.on('message', (payload: any) => {
-        const channelId = payload.channel_id || payload.channelId || 'general'
-        const currentUser = state().user
+      wsManager.on('message', async (payload: any) => {
+        const channelId = payload.channel_id || payload.channelId || ''
+        if (!channelId) return
 
-        if (currentUser?.id && isDmChannel(channelId)) {
+        const known = channels().find(c => c.id === channelId)
+        if (!known) {
+          await refreshChannelsFromApi()
+        }
+
+        const currentUser = state().user
+        const refreshed = channels().find(c => c.id === channelId)
+        if (refreshed?.isDirectMessage && refreshed.participantId) {
+          upsertChannel(refreshed)
+        } else if (currentUser?.id) {
           const senderId = payload.sender_id || payload.senderId || ''
           const senderName = payload.sender_name || payload.senderName || ''
-          const participantId =
-            otherUserInDmChannel(channelId, currentUser.id) ||
-            (senderId !== currentUser.id ? senderId : '')
-          const displayName = senderId === currentUser.id
-            ? (channels().find(c => c.id === channelId)?.name || 'Usuario')
-            : (senderName || 'Usuario')
-
-          if (participantId) {
-            ensureDmChannel(channelId, participantId, displayName)
+          if (senderId && senderId !== currentUser.id) {
+            upsertChannel({
+              id: channelId,
+              name: senderName || 'Usuario',
+              isDirectMessage: true,
+              participantId: senderId,
+            })
           }
         }
 
@@ -228,7 +358,7 @@ function App() {
           senderId: payload.sender_id || payload.senderId || '',
           senderName: payload.sender_name || payload.senderName || '',
           receiverId: payload.receiver_id || payload.receiverId,
-          channelId: channelId,
+          channelId,
           content: payload.content || '',
           contentType: 'text',
           isRead: false,
@@ -261,12 +391,44 @@ function App() {
         setMemberPresence(prev => ({ ...prev, ...next }))
       })
 
-      // Add error handler for WebSocket
       wsManager.on('error', (err: any) => {
         console.error('[WS] Connection error:', err)
       })
     } catch (err) {
       console.error('[WS] Failed to connect:', err)
+    }
+  }
+
+  const handleStatusChange = async (status: UserPresenceStatus) => {
+    const userId = state().user?.id
+    setUserStatus(status)
+    if (userId) {
+      setMemberPresence(prev => ({ ...prev, [userId]: status }))
+    }
+
+    try {
+      await apiClient.updatePresence(status)
+      wsManager?.send('presence', { status })
+    } catch (err) {
+      console.error('[Presence] Failed to update status:', err)
+    }
+  }
+
+  const bootstrapAuthenticatedSession = async (token: string, user: any) => {
+    applyUserProfile(user)
+    setState({
+      isAuthenticated: true,
+      user,
+      token,
+      loading: false,
+    })
+
+    await loadOrganizations()
+    connectWebSocket(token)
+
+    const channelId = selectedChannelId()
+    if (!channelId) {
+      await loadInitialMessages()
     }
   }
 
@@ -277,28 +439,15 @@ function App() {
     setState(prev => ({ ...prev, loading: true }))
 
     try {
-      console.log('[Auth] Found existing token, verifying...')
       apiClient.setToken(token)
 
       const userPromise = apiClient.getMe()
       const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Request timed out')), 5000)
+        setTimeout(() => reject(new Error('Request timed out')), 5000),
       )
 
       const user = await Promise.race([userPromise, timeoutPromise])
-
-      console.log('[Auth] Token verified successfully')
-      applyUserProfile(user)
-      setState({
-        isAuthenticated: true,
-        user,
-        token,
-        loading: false,
-      })
-
-      connectWebSocket(token)
-      await loadConversations()
-      await loadInitialMessages()
+      await bootstrapAuthenticatedSession(token, user)
     } catch (err) {
       console.error('[Auth] Auth check failed:', err)
       localStorage.removeItem('cocina_token')
@@ -309,26 +458,10 @@ function App() {
 
   const handleLogin = async (email: string, password: string) => {
     try {
-      console.log('[Auth] Attempting login...')
       const auth = await apiClient.login(email, password)
-
-      console.log('[Auth] Login successful, saving token...')
-      console.log('[Auth] Token received:', auth.accessToken?.substring(0, 20) + '...')
       apiClient.setToken(auth.accessToken)
       localStorage.setItem('cocina_token', auth.accessToken)
-
-      setState({
-        isAuthenticated: true,
-        user: auth.user,
-        token: auth.accessToken,
-        loading: false,
-      })
-      applyUserProfile(auth.user)
-
-      // Connect WebSocket after successful login
-      connectWebSocket(auth.accessToken)
-      await loadConversations()
-      await loadInitialMessages()
+      await bootstrapAuthenticatedSession(auth.accessToken, auth.user)
     } catch (err) {
       console.error('[Auth] Login failed:', err)
       alert('Login failed. Please check your credentials and server connection.')
@@ -337,26 +470,10 @@ function App() {
 
   const handleRegister = async (email: string, username: string, password: string) => {
     try {
-      console.log('[Auth] Attempting registration...')
       const auth = await apiClient.register(email, username, password)
-
-      console.log('[Auth] Registration successful, saving token...')
-      console.log('[Auth] Token received:', auth.accessToken?.substring(0, 20) + '...')
       apiClient.setToken(auth.accessToken)
       localStorage.setItem('cocina_token', auth.accessToken)
-
-      setState({
-        isAuthenticated: true,
-        user: auth.user,
-        token: auth.accessToken,
-        loading: false,
-      })
-      applyUserProfile(auth.user)
-
-      // Connect WebSocket after registration
-      connectWebSocket(auth.accessToken)
-      await loadConversations()
-      await loadInitialMessages()
+      await bootstrapAuthenticatedSession(auth.accessToken, auth.user)
     } catch (err) {
       console.error('[Auth] Registration failed:', err)
       alert('Registration failed. Please check your details.')
@@ -373,6 +490,10 @@ function App() {
     } finally {
       wsManager?.disconnect()
       localStorage.removeItem('cocina_token')
+      localStorage.removeItem(STORAGE_KEYS.activeOrgId)
+      localStorage.removeItem(STORAGE_KEYS.activeWorkspaceId)
+      localStorage.removeItem(STORAGE_KEYS.activeChannelId)
+      messageStore.clear()
 
       setState({
         isAuthenticated: false,
@@ -380,24 +501,20 @@ function App() {
         token: null,
         loading: false,
       })
+      setOrganizations([])
+      setChannels([])
+      setSelectedChannelId('')
     }
   }
 
   const sendChatMessage = async (channelId: string, content: string) => {
     const user = state().user
-    const channel = channels().find(c => c.id === channelId)
-    const receiverId =
-      channel?.participantId ||
-      (user?.id ? otherUserInDmChannel(channelId, user.id) : null) ||
-      undefined
-
     const sendPromise = messageStore.sendMessage(
       channelId,
       content,
       'text',
       user?.id,
       user?.username || user?.displayName,
-      receiverId,
     )
     refreshMessages()
     await sendPromise
@@ -405,9 +522,9 @@ function App() {
     window.setTimeout(refreshMessages, 600)
   }
 
-  // Handle channel selection from sidebar
   const handleChannelSelect = async (channelId: string) => {
     setSelectedChannelId(channelId)
+    localStorage.setItem(STORAGE_KEYS.activeChannelId, channelId)
     try {
       await messageStore.loadHistory(channelId)
     } catch (err) {
@@ -433,31 +550,38 @@ function App() {
           </div>
         }
       >
-        <div class="chat-layout">
-          <Chat
-            channel={currentChannel()}
-            channels={channels()}
-            messages={channelMessages()}
-            currentUser={state().user}
-            currentUserId={state().user?.id}
-            userStatus={userStatus()}
-            memberPresence={memberPresence()}
-            onStatusChange={handleStatusChange}
-            onSendMessage={(content) => sendChatMessage(selectedChannelId(), content)}
-            isLoadingMessages={historyState().isLoading}
-            hasMoreMessages={historyState().hasMore}
-            onLoadMoreMessages={loadMoreMessages}
-            onSelectChannel={handleChannelSelect}
-            onUserRightClick={startPrivateChat}
-            onLogout={handleLogout}
-          />
-        </div>
+        <Show when={!sessionLoading()} fallback={<SplashLoading />}>
+          <div class="chat-layout">
+            <Chat
+              channel={currentChannel()}
+              channels={channels()}
+              organizations={organizations()}
+              activeOrgId={activeOrgId()}
+              onSelectOrg={handleOrgSelect}
+              messages={channelMessages()}
+              currentUser={state().user}
+              currentUserId={state().user?.id}
+              userStatus={userStatus()}
+              memberPresence={memberPresence()}
+              onStatusChange={handleStatusChange}
+              onSendMessage={(content) => {
+                const id = selectedChannelId()
+                if (id) sendChatMessage(id, content)
+              }}
+              isLoadingMessages={historyState().isLoading}
+              hasMoreMessages={historyState().hasMore}
+              onLoadMoreMessages={loadMoreMessages}
+              onSelectChannel={handleChannelSelect}
+              onUserRightClick={startPrivateChat}
+              onLogout={handleLogout}
+            />
+          </div>
+        </Show>
       </Show>
     </Show>
   )
 }
 
-// Simple auth form component
 function AuthForm(props: {
   onLogin: (email: string, password: string) => void
   onRegister: (email: string, username: string, password: string) => void

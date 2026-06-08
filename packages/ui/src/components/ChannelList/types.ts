@@ -15,8 +15,17 @@ export interface CurrentUser {
   displayName?: string
 }
 
+export interface OrganizationOption {
+  id: string
+  name: string
+  serverUrl?: string
+}
+
 export interface ChannelListProps {
   channels: Channel[]
+  organizations?: OrganizationOption[]
+  activeOrgId?: string
+  onSelectOrg?: (orgId: string) => void
   selectedChannelId?: string
   onSelectChannel?: (channelId: string) => void
   currentUser?: CurrentUser

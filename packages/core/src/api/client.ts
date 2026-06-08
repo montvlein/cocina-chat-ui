@@ -1,5 +1,13 @@
 // HTTP/REST API Client for Cocina backend
-import type { User, AuthResponse, Message, MessageHistoryResponse } from '../types'
+import type {
+  User,
+  AuthResponse,
+  Message,
+  MessageHistoryResponse,
+  OrgMembership,
+  Workspace,
+  ApiChannel,
+} from '../types'
 
 interface ApiClientConfig {
   baseUrl: string
@@ -56,6 +64,24 @@ class ApiClient {
 
   setToken(token: string): void {
     this.token = token
+  }
+
+  setBaseUrl(url: string): void {
+    this.baseUrl = url.replace(/\/$/, '')
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl
+  }
+
+  private unwrapEnvelope<T>(data: any): { result: T; meta?: { nextCursor?: string; hasMore?: boolean } } {
+    if (data && typeof data === 'object' && 'data' in data) {
+      return {
+        result: transformKeys(data.data) as T,
+        meta: data.meta ? transformKeys(data.meta) : undefined,
+      }
+    }
+    return { result: transformKeys(data) as T }
   }
 
   private getHeaders(): Record<string, string> {
@@ -131,54 +157,68 @@ class ApiClient {
     })
   }
 
-  // Message endpoints
+  // Organization / workspace / channel endpoints
+  async getOrgs(): Promise<OrgMembership[]> {
+    const data = await this.request('/api/v1/orgs')
+    const { result } = this.unwrapEnvelope<OrgMembership[]>(data)
+    return result || []
+  }
+
+  async getWorkspaces(orgId: string): Promise<Workspace[]> {
+    const data = await this.request(`/api/v1/orgs/${orgId}/workspaces`)
+    const { result } = this.unwrapEnvelope<Workspace[]>(data)
+    return result || []
+  }
+
+  async getChannels(workspaceId: string): Promise<ApiChannel[]> {
+    const data = await this.request(`/api/v1/workspaces/${workspaceId}/channels`)
+    const { result } = this.unwrapEnvelope<ApiChannel[]>(data)
+    return result || []
+  }
+
+  async createDm(workspaceId: string, userIds: string[]): Promise<ApiChannel> {
+    const data = await this.request(`/api/v1/workspaces/${workspaceId}/dms`, {
+      method: 'POST',
+      body: JSON.stringify({ user_ids: userIds }),
+    })
+    const { result } = this.unwrapEnvelope<ApiChannel>(data)
+    return result
+  }
+
+  // Message endpoints (channel-scoped API)
   async sendMessage(
     channelId: string,
     content: string,
     contentType = 'text',
-    receiverId?: string,
+    _receiverId?: string,
   ): Promise<Message> {
     if (!channelId?.trim()) {
       throw new Error('channelId is required to send a message')
     }
 
-    const body: Record<string, string> = {
-      channel_id: channelId,
-      content,
-      content_type: contentType,
-    }
-    if (receiverId) {
-      body.receiver_id = receiverId
-    }
-
-    return this.request('/api/v1/messages/send', {
+    const data = await this.request(`/api/v1/channels/${channelId}/messages`, {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        content,
+        content_type: contentType,
+      }),
     })
+    const { result } = this.unwrapEnvelope<Message>(data)
+    return result
   }
 
-  async getMessageHistory(channelId?: string, limit = 50, cursor?: string): Promise<MessageHistoryResponse> {
+  async getMessageHistory(channelId: string, limit = 50, cursor?: string): Promise<MessageHistoryResponse> {
     const params = new URLSearchParams()
-    if (channelId) params.set('channel_id', channelId)
     if (limit) params.set('limit', String(limit))
     if (cursor) params.set('before', cursor)
 
-    return this.request(`/api/v1/messages/history?${params.toString()}`)
-  }
-
-  async getConversations(): Promise<Array<{
-    channelId: string
-    otherUserId: string
-    username: string
-    lastMessageAt: string
-  }>> {
-    const response = await this.request<{ conversations: Array<{
-      channelId: string
-      otherUserId: string
-      username: string
-      lastMessageAt: string
-    }> }>('/api/v1/conversations')
-    return response.conversations || []
+    const data = await this.request(`/api/v1/channels/${channelId}/messages?${params.toString()}`)
+    const { result, meta } = this.unwrapEnvelope<Message[]>(data)
+    return {
+      messages: result || [],
+      hasMore: meta?.hasMore ?? false,
+      cursor: meta?.nextCursor,
+    }
   }
 
   // Health check

@@ -1,6 +1,6 @@
 import { Component, For, Show, createMemo, createSignal, onMount, onCleanup } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { IconSearch, IconSettings } from '../Icons'
+import { IconChevronDown, IconSearch, IconSettings } from '../Icons'
 import { getInitials } from '../../utils/avatars'
 import { PRESENCE_COLORS, PRESENCE_LABELS, type UserPresenceStatus } from '../../utils/presence'
 import type { ChannelListProps, Channel } from './types'
@@ -56,6 +56,7 @@ const DmNavItem: Component<{
 const ChannelList: Component<ChannelListProps> = (props) => {
   const [query, setQuery] = createSignal('')
   const [menuOpen, setMenuOpen] = createSignal(false)
+  const [orgMenuOpen, setOrgMenuOpen] = createSignal(false)
   const [menuPos, setMenuPos] = createSignal({ top: 0, left: 0 })
 
   onMount(() => {
@@ -63,6 +64,9 @@ const ChannelList: Component<ChannelListProps> = (props) => {
       const target = e.target as HTMLElement
       if (!target.closest('.user-menu') && !target.closest('.user-menu-popup')) {
         setMenuOpen(false)
+      }
+      if (!target.closest('.org-selector')) {
+        setOrgMenuOpen(false)
       }
     }
     document.addEventListener('click', handleClick)
@@ -80,6 +84,16 @@ const ChannelList: Component<ChannelListProps> = (props) => {
 
   const userLabel = () => props.currentUser?.username || props.currentUser?.displayName || 'Usuario'
   const userStatus = () => props.userStatus || 'available'
+
+  const activeOrg = createMemo(() => {
+    const orgs = props.organizations || []
+    return orgs.find(o => o.id === props.activeOrgId) || orgs[0]
+  })
+
+  const orgInitials = () => {
+    const name = activeOrg()?.name || 'Cocina'
+    return name.slice(0, 2).toUpperCase()
+  }
 
   const toggleMenu = (e: MouseEvent) => {
     e.preventDefault()
@@ -102,9 +116,38 @@ const ChannelList: Component<ChannelListProps> = (props) => {
   return (
     <aside class="sidebar">
       <div class="sidebar-header">
-        <div class="org-selector">
-          <div class="org-avatar">CO</div>
-          <span class="org-name">Cocina</span>
+        <div
+          class={`org-selector ${orgMenuOpen() ? 'open' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            if ((props.organizations?.length || 0) > 1) {
+              setOrgMenuOpen(open => !open)
+            }
+          }}
+        >
+          <div class="org-avatar">{orgInitials()}</div>
+          <span class="org-name">{activeOrg()?.name || 'Cocina'}</span>
+          <Show when={(props.organizations?.length || 0) > 1}>
+            <IconChevronDown class="chevron" size="sm" />
+          </Show>
+          <Show when={orgMenuOpen() && (props.organizations?.length || 0) > 1}>
+            <div class="org-menu" onClick={(e) => e.stopPropagation()}>
+              <For each={props.organizations || []}>
+                {(org) => (
+                  <button
+                    type="button"
+                    class={`org-menu-item ${props.activeOrgId === org.id ? 'active' : ''}`}
+                    onClick={() => {
+                      props.onSelectOrg?.(org.id)
+                      setOrgMenuOpen(false)
+                    }}
+                  >
+                    {org.name}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
         </div>
       </div>
 

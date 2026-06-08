@@ -1,9 +1,12 @@
-import type { Channel, CurrentUser, UserPresenceStatus } from '../ChannelList/types'
+import type { Channel, CurrentUser, OrganizationOption, UserPresenceStatus } from '../ChannelList/types'
 import type { Message } from '../MessageList/types'
 
 export interface ChatProps {
   channel: Channel
   channels: Channel[]
+  organizations?: OrganizationOption[]
+  activeOrgId?: string
+  onSelectOrg?: (orgId: string) => void
   messages: Message[]
   currentUser?: CurrentUser
   currentUserId?: string
