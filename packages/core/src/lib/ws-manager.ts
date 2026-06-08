@@ -6,32 +6,46 @@ interface WsManagerConfig {
   token?: string
 }
 
+const LAST_SEQ_KEY = 'cocina_ws_last_seq'
+
 class WSManager {
   private ws: WebSocket | null = null
-  private lastSeq = 0           // último seq recibido, para resume
-  private retryDelay = 1000     // backoff inicial 1s
+  private retryDelay = 1000
   private pingInterval: ReturnType<typeof setInterval> | null = null
   private listeners: Map<string, Set<(payload: any) => void>> = new Map()
+  private _serverUrl = 'http://localhost:8090'
+  private _token?: string
+  private _lastSeq = 0
+
+  constructor() {
+    const stored = localStorage.getItem(LAST_SEQ_KEY)
+    if (stored) {
+      this._lastSeq = parseInt(stored, 10) || 0
+    }
+  }
 
   connect(config?: WsManagerConfig): void {
     if (config) {
-      this.serverUrl = config.serverUrl || this.serverUrl
-      this.token = config.token || this.token
+      this._serverUrl = config.serverUrl || this._serverUrl
+      this._token = config.token || this._token
     }
 
-    const url = `${this.serverUrl.replace('http', 'ws')}/ws`
-    
-    this.ws = new WebSocket(url)
+    const base = this._serverUrl.replace(/\/$/, '')
+    const wsUrl = base.startsWith('ws')
+      ? `${base}/ws`
+      : `${base.replace(/^http/, 'ws')}/ws`
+
+    this.ws = new WebSocket(wsUrl)
 
     this.ws.onopen = () => {
       console.log('[WS] Connected to server')
-      this.retryDelay = 1000   // reset backoff al conectar
-      
+      this.retryDelay = 1000
+
       const payload: WSIdentifyPayload = {
-        token: this.token || '',
-        last_seq: this.lastSeq,
+        token: this._token || '',
+        last_seq: this._lastSeq,
       }
-      
+
       this.ws!.send(JSON.stringify({
         op: 'identify',
         payload,
@@ -42,17 +56,19 @@ class WSManager {
     this.ws.onmessage = (e) => {
       try {
         const raw = JSON.parse(e.data)
+        const op = raw.op || raw.type || ''
         const event: WSMessage = {
-          op: raw.op || raw.type || '',
+          op,
           payload: raw.payload || {},
           seq: raw.seq,
         }
 
         if (event.seq !== undefined) {
-          this.lastSeq = event.seq
+          this._lastSeq = event.seq
+          localStorage.setItem(LAST_SEQ_KEY, String(event.seq))
         }
 
-        const handlers = this.listeners.get(event.op)
+        const handlers = this.listeners.get(op)
         if (handlers) {
           handlers.forEach(handler => handler(event.payload))
         }
@@ -64,7 +80,6 @@ class WSManager {
     this.ws.onclose = () => {
       console.log('[WS] Disconnected, reconnecting...')
       this.stopPing()
-      // backoff exponencial: 1s, 2s, 4s, 8s... máx 30s
       setTimeout(() => {
         this.retryDelay = Math.min(this.retryDelay * 2, 30000)
         this.connect()
@@ -92,13 +107,23 @@ class WSManager {
     }
   }
 
+  subscribe(channelIds: string[]): void {
+    this.send('subscribe', { channel_ids: channelIds })
+  }
+
+  markChannelRead(channelId: string, lastReadMessageId: string): void {
+    this.send('receipt.read', {
+      channel_id: channelId,
+      last_read_message_id: lastReadMessageId,
+    })
+  }
+
   on(op: string, handler: (payload: any) => void): () => void {
     if (!this.listeners.has(op)) {
       this.listeners.set(op, new Set())
     }
     this.listeners.get(op)!.add(handler)
-    
-    // Return unsubscribe function
+
     return () => {
       const handlers = this.listeners.get(op)
       if (handlers) {
@@ -107,9 +132,13 @@ class WSManager {
     }
   }
 
+  get lastSeq(): number {
+    return this._lastSeq
+  }
+
   private startPing(): void {
     this.pingInterval = setInterval(() => {
-      this.ws?.send(JSON.stringify({ op: 'ping' }))
+      this.send('ping', {})
     }, 30_000)
   }
 
@@ -124,25 +153,20 @@ class WSManager {
     return this.ws?.readyState === WebSocket.OPEN
   }
 
-  set serverUrl(url: string) {
-    // Store for reconnection
-    this._serverUrl = url
-  }
-
-  private _serverUrl = 'http://localhost:8090'
-  
   get serverUrl(): string {
     return this._serverUrl
   }
 
-  set token(token: string | undefined) {
-    this._token = token
+  set serverUrl(url: string) {
+    this._serverUrl = url
   }
 
-  private _token?: string
-  
   get token(): string | undefined {
     return this._token
+  }
+
+  set token(token: string | undefined) {
+    this._token = token
   }
 }
 

@@ -13,6 +13,8 @@ export interface ChatProps {
   userStatus?: UserPresenceStatus
   memberPresence?: Record<string, UserPresenceStatus>
   onSendMessage?: (content: string) => void
+  onInputChange?: (value: string) => void
+  isTyping?: boolean
   onSelectChannel?: (channelId: string) => void
   onStatusChange?: (status: UserPresenceStatus) => void
   onLogout?: () => void

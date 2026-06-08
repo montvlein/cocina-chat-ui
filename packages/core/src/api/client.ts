@@ -1,4 +1,5 @@
 // HTTP/REST API Client for Cocina backend
+import { parseApiError } from './errors'
 import type {
   User,
   AuthResponse,
@@ -108,11 +109,16 @@ class ApiClient {
     })
 
     if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`API Error ${response.status}: ${errorText}`)
+      const text = await response.text()
+      let body: unknown = null
+      try {
+        body = JSON.parse(text)
+      } catch {
+        body = { error: { code: 'UNKNOWN_ERROR', message: text } }
+      }
+      throw parseApiError(response.status, body)
     }
 
-    // Parse JSON and transform snake_case keys to camelCase
     const data = await response.json()
     return transformKeys(data) as Promise<T>
   }

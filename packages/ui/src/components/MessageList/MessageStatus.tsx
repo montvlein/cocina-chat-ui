@@ -12,7 +12,7 @@ const MessageStatus: Component<MessageStatusProps> = (props) => {
   const state = createMemo((): DeliveryState => {
     if (props.message.status === 'error') return 'error'
     if (props.message.status === 'pending') return 'pending'
-    if (props.message.isRead === true) return 'read'
+    if (props.message.status === 'read' || props.message.isRead === true) return 'read'
     if (props.message.status === 'sent') return 'sent'
     if (props.message.status === 'delivered') return 'delivered'
     return 'delivered'

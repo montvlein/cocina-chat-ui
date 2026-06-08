@@ -3,6 +3,7 @@ import {
   ApiClient,
   WSManager,
   messageStore,
+  typingManager,
   type ApiChannel,
   type OrgMembership,
   type Workspace,
@@ -97,6 +98,7 @@ function App() {
   const [userStatus, setUserStatus] = createSignal<UserPresenceStatus>('available')
   const [memberPresence, setMemberPresence] = createSignal<Record<string, UserPresenceStatus>>({})
   const [sessionLoading, setSessionLoading] = createSignal(false)
+  const [typingUsers, setTypingUsers] = createSignal<Record<string, Set<string>>>({})
 
   const applyUserProfile = (user: any) => {
     if (user?.presenceStatus) {
@@ -162,6 +164,9 @@ function App() {
     const apiChannels = await apiClient.getChannels(workspaceId)
     const mapped = apiChannels.map(mapApiChannel)
     setChannels(mapped)
+    if (wsManager && mapped.length > 0) {
+      wsManager.subscribe(mapped.map(c => c.id))
+    }
 
     const defaultChannel = pickDefaultChannel(mapped, preferredChannelId)
     if (defaultChannel) {
@@ -315,60 +320,148 @@ function App() {
     }
   }
 
+  const handleMessageNew = async (payload: any) => {
+    const channelId = payload.channel_id || payload.channelId || ''
+    const raw = payload.message || payload
+    if (!channelId) return
+
+    const known = channels().find(c => c.id === channelId)
+    if (!known) {
+      await refreshChannelsFromApi()
+    }
+
+    const currentUser = state().user
+    const senderId = raw.sender_id || raw.senderId || ''
+    const senderName = raw.sender_name || raw.senderName || ''
+
+    if (currentUser?.id && senderId && senderId !== currentUser.id) {
+      const refreshed = channels().find(c => c.id === channelId)
+      if (refreshed?.isDirectMessage && refreshed.participantId) {
+        upsertChannel(refreshed)
+      } else {
+        upsertChannel({
+          id: channelId,
+          name: senderName || 'Usuario',
+          isDirectMessage: true,
+          participantId: senderId,
+        })
+      }
+    }
+
+    messageStore.onMessageNew({
+      id: raw.id || crypto.randomUUID(),
+      senderId,
+      senderName,
+      receiverId: raw.receiver_id || raw.receiverId,
+      channelId,
+      content: raw.content || '',
+      contentType: raw.content_type || raw.contentType || 'text',
+      isRead: raw.is_read === true || raw.isRead === true,
+      createdAt: raw.created_at ? new Date(raw.created_at) : new Date(),
+      status: 'delivered',
+    })
+    refreshMessages()
+
+    if (channelId === selectedChannelId() && senderId !== currentUser?.id) {
+      const lastId = raw.id
+      if (lastId) {
+        wsManager?.markChannelRead(channelId, lastId)
+      }
+    }
+  }
+
+  const markActiveChannelRead = () => {
+    const channelId = selectedChannelId()
+    const userId = state().user?.id
+    if (!channelId || !userId) return
+    const lastId = messageStore.getLastMessageId(channelId)
+    if (lastId) {
+      wsManager?.markChannelRead(channelId, lastId)
+    }
+  }
+
   const connectWebSocket = (token: string) => {
     if (!token) return
 
     try {
       wsManager?.disconnect()
       wsManager = new WSManager()
+      typingManager.setWSManager(wsManager)
 
       wsManager.connect({
         serverUrl: wsBaseUrl,
         token,
       })
 
-      wsManager.on('message', async (payload: any) => {
-        const channelId = payload.channel_id || payload.channelId || ''
-        if (!channelId) return
-
-        const known = channels().find(c => c.id === channelId)
-        if (!known) {
-          await refreshChannelsFromApi()
+      wsManager.on('hello', (payload: any) => {
+        console.log('[WS] Hello received, session:', payload.session_id)
+        const helloChannels = payload.channels || []
+        if (Array.isArray(helloChannels) && helloChannels.length > 0) {
+          const mapped = helloChannels.map((ch: ApiChannel) => mapApiChannel(ch))
+          setChannels(prev => {
+            const byId = new Map(prev.map(c => [c.id, c]))
+            for (const ch of mapped) byId.set(ch.id, ch)
+            return Array.from(byId.values())
+          })
+          wsManager?.subscribe(helloChannels.map((ch: ApiChannel) => ch.id))
         }
-
-        const currentUser = state().user
-        const refreshed = channels().find(c => c.id === channelId)
-        if (refreshed?.isDirectMessage && refreshed.participantId) {
-          upsertChannel(refreshed)
-        } else if (currentUser?.id) {
-          const senderId = payload.sender_id || payload.senderId || ''
-          const senderName = payload.sender_name || payload.senderName || ''
-          if (senderId && senderId !== currentUser.id) {
-            upsertChannel({
-              id: channelId,
-              name: senderName || 'Usuario',
-              isDirectMessage: true,
-              participantId: senderId,
-            })
-          }
+        const onlineIds: string[] = payload.presence?.online_user_ids || []
+        if (onlineIds.length > 0) {
+          setMemberPresence(prev => {
+            const next = { ...prev }
+            for (const id of onlineIds) {
+              if (!next[id] || next[id] === 'offline') next[id] = 'available'
+            }
+            return next
+          })
         }
+      })
 
-        messageStore.onMessageNew({
-          id: payload.id || crypto.randomUUID(),
-          senderId: payload.sender_id || payload.senderId || '',
-          senderName: payload.sender_name || payload.senderName || '',
-          receiverId: payload.receiver_id || payload.receiverId,
-          channelId,
-          content: payload.content || '',
-          contentType: 'text',
-          isRead: false,
-          createdAt: new Date(),
-        })
+      wsManager.on('message.new', handleMessageNew)
+      wsManager.on('message', handleMessageNew)
+
+      wsManager.on('receipt.delivered', (payload: any) => {
+        messageStore.onReceiptDelivered(
+          payload.message_id || payload.messageId,
+          payload.channel_id || payload.channelId,
+        )
         refreshMessages()
       })
 
-      wsManager.on('connected', () => {
-        console.log('[WS] Connected and identified successfully')
+      wsManager.on('receipt.read', (payload: any) => {
+        messageStore.onReceiptRead(
+          payload.channel_id || payload.channelId,
+          payload.reader_id || payload.readerId,
+          payload.last_read_message_id || payload.lastReadMessageId,
+          state().user?.id,
+        )
+        refreshMessages()
+      })
+
+      wsManager.on('typing.start', (payload: any) => {
+        const channelId = payload.channel_id || payload.channelId
+        const userId = payload.user_id || payload.userId
+        if (!channelId || !userId || userId === state().user?.id) return
+        setTypingUsers(prev => {
+          const next = { ...prev }
+          const set = new Set(next[channelId] || [])
+          set.add(userId)
+          next[channelId] = set
+          return next
+        })
+      })
+
+      wsManager.on('typing.stop', (payload: any) => {
+        const channelId = payload.channel_id || payload.channelId
+        const userId = payload.user_id || payload.userId
+        if (!channelId || !userId) return
+        setTypingUsers(prev => {
+          const next = { ...prev }
+          const set = new Set(next[channelId] || [])
+          set.delete(userId)
+          next[channelId] = set
+          return next
+        })
       })
 
       wsManager.on('presence', (payload: any) => {
@@ -379,20 +472,18 @@ function App() {
         }
       })
 
-      wsManager.on('presence_sync', (payload: any) => {
-        const users = payload.users || []
-        const next: Record<string, UserPresenceStatus> = {}
-        for (const entry of users) {
-          const userId = entry.user_id || entry.userId
-          if (userId) {
-            next[userId] = parsePresence(entry.status)
-          }
+      wsManager.on('presence.online', (payload: any) => {
+        const userId = payload.user_id || payload.userId
+        if (userId) {
+          setMemberPresence(prev => ({ ...prev, [userId]: 'available' }))
         }
-        setMemberPresence(prev => ({ ...prev, ...next }))
       })
 
-      wsManager.on('error', (err: any) => {
-        console.error('[WS] Connection error:', err)
+      wsManager.on('presence.offline', (payload: any) => {
+        const userId = payload.user_id || payload.userId
+        if (userId) {
+          setMemberPresence(prev => ({ ...prev, [userId]: 'offline' }))
+        }
       })
     } catch (err) {
       console.error('[WS] Failed to connect:', err)
@@ -523,8 +614,10 @@ function App() {
   }
 
   const handleChannelSelect = async (channelId: string) => {
+    typingManager.stop(selectedChannelId())
     setSelectedChannelId(channelId)
     localStorage.setItem(STORAGE_KEYS.activeChannelId, channelId)
+    wsManager?.subscribe([channelId])
     try {
       await messageStore.loadHistory(channelId)
     } catch (err) {
@@ -532,8 +625,16 @@ function App() {
     } finally {
       refreshMessages()
       refreshHistory()
+      markActiveChannelRead()
     }
   }
+
+  const isChannelTyping = createMemo(() => {
+    const channelId = selectedChannelId()
+    if (!channelId) return false
+    const users = typingUsers()[channelId]
+    return (users?.size || 0) > 0
+  })
 
   return (
     <Show when={!state().loading} fallback={<SplashLoading />}>
@@ -566,8 +667,16 @@ function App() {
               onStatusChange={handleStatusChange}
               onSendMessage={(content) => {
                 const id = selectedChannelId()
-                if (id) sendChatMessage(id, content)
+                if (id) {
+                  typingManager.stop(id)
+                  sendChatMessage(id, content)
+                }
               }}
+              onInputChange={() => {
+                const id = selectedChannelId()
+                if (id) typingManager.onKeyStroke(id)
+              }}
+              isTyping={isChannelTyping()}
               isLoadingMessages={historyState().isLoading}
               hasMoreMessages={historyState().hasMore}
               onLoadMoreMessages={loadMoreMessages}

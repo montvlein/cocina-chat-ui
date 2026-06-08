@@ -109,19 +109,6 @@ class MessageStore {
       }
       delete this.state.pending[localID]
 
-      window.setTimeout(() => {
-        const current = this.state.messages[channelID]
-        if (!current) return
-        this.state.messages = {
-          ...this.state.messages,
-          [channelID]: current.map(m =>
-            m.id === enriched.id && !m.isRead && m.status === 'sent'
-              ? { ...m, status: 'delivered' as const }
-              : m,
-          ),
-        }
-      }, 500)
-
       return enriched
     } catch (error) {
       this.state.messages = {
@@ -216,6 +203,42 @@ class MessageStore {
       ...this.state.messages,
       [channelId]: [...existing, msg],
     }
+  }
+
+  onReceiptDelivered(messageId: string, channelId?: string): void {
+    for (const [chId, messages] of Object.entries(this.state.messages)) {
+      if (channelId && chId !== channelId) continue
+      const idx = messages.findIndex(m => m.id === messageId)
+      if (idx === -1) continue
+      const updated = [...messages]
+      if (updated[idx].status === 'sent' || updated[idx].status === 'pending') {
+        updated[idx] = { ...updated[idx], status: 'delivered' }
+        this.state.messages[chId] = updated
+      }
+      return
+    }
+  }
+
+  onReceiptRead(channelId: string, readerId: string, lastReadMessageId: string, currentUserId?: string): void {
+    const messages = this.state.messages[channelId]
+    if (!messages || !currentUserId || readerId === currentUserId) return
+
+    const lastIdx = messages.findIndex(m => m.id === lastReadMessageId)
+    if (lastIdx === -1) return
+
+    this.state.messages[channelId] = messages.map((m, idx) => {
+      if (m.senderId !== currentUserId) return m
+      if (idx <= lastIdx) {
+        return { ...m, isRead: true, status: 'read' as const }
+      }
+      return m
+    })
+  }
+
+  getLastMessageId(channelId: string): string | undefined {
+    const messages = this.state.messages[channelId]
+    if (!messages?.length) return undefined
+    return messages[messages.length - 1]?.id
   }
 
   getMessages(channelId: string): Message[] {

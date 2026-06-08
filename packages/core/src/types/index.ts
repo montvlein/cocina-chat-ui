@@ -27,7 +27,7 @@ export interface Message {
   contentType: 'text' | 'image' | 'file'
   isRead: boolean
   createdAt: Date
-  status?: 'pending' | 'sent' | 'delivered' | 'error'
+  status?: 'pending' | 'sent' | 'delivered' | 'read' | 'error'
 }
 
 export interface MessageHistoryResponse {

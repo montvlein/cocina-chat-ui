@@ -139,7 +139,8 @@ const Chat: Component<ChatProps> = (props) => {
         <MessageInput
           placeholder={`Mensaje en ${props.channel.isDirectMessage ? props.channel.name : `#${channelTitle()}`}…`}
           onSend={props.onSendMessage}
-          isTyping={false}
+          onInputChange={props.onInputChange}
+          isTyping={props.isTyping}
         />
       </main>
 
