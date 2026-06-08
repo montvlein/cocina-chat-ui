@@ -2,6 +2,13 @@ import { render } from 'solid-js/web'
 import App from './App'
 import './chat.css'
 
+document.addEventListener('contextmenu', (e) => {
+  const target = e.target as HTMLElement
+  if (!target.closest('[data-context-menu]')) {
+    e.preventDefault()
+  }
+})
+
 // Mount the app to the DOM using Solid's render function
 const root = document.getElementById('root')
 if (root) {
