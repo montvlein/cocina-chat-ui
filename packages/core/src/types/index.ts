@@ -5,6 +5,7 @@ export interface User {
   email: string
   username: string
   displayName?: string
+  presenceStatus?: string
   createdAt: Date
   updatedAt: Date
 }

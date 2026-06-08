@@ -31,6 +31,10 @@ function transformKeys(obj: any): any {
     for (const key in obj) {
       if (Object.prototype.hasOwnProperty.call(obj, key)) {
         const camelKey = snakeToCamel(key)
+        if (key === 'is_read' || camelKey === 'isRead') {
+          transformed.isRead = obj[key] === true || obj[key] === 1
+          continue
+        }
         transformed[camelKey] = transformKeys(obj[key])
       }
     }
@@ -120,19 +124,36 @@ class ApiClient {
     return this.request('/api/v1/users/me')
   }
 
+  async updatePresence(status: string): Promise<User> {
+    return this.request('/api/v1/users/me/presence', {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    })
+  }
+
   // Message endpoints
-  async sendMessage(channelId: string, content: string, contentType = 'text'): Promise<Message> {
+  async sendMessage(
+    channelId: string,
+    content: string,
+    contentType = 'text',
+    receiverId?: string,
+  ): Promise<Message> {
     if (!channelId?.trim()) {
       throw new Error('channelId is required to send a message')
     }
 
+    const body: Record<string, string> = {
+      channel_id: channelId,
+      content,
+      content_type: contentType,
+    }
+    if (receiverId) {
+      body.receiver_id = receiverId
+    }
+
     return this.request('/api/v1/messages/send', {
       method: 'POST',
-      body: JSON.stringify({
-        channel_id: channelId,
-        content,
-        content_type: contentType,
-      }),
+      body: JSON.stringify(body),
     })
   }
 
@@ -143,6 +164,21 @@ class ApiClient {
     if (cursor) params.set('before', cursor)
 
     return this.request(`/api/v1/messages/history?${params.toString()}`)
+  }
+
+  async getConversations(): Promise<Array<{
+    channelId: string
+    otherUserId: string
+    username: string
+    lastMessageAt: string
+  }>> {
+    const response = await this.request<{ conversations: Array<{
+      channelId: string
+      otherUserId: string
+      username: string
+      lastMessageAt: string
+    }> }>('/api/v1/conversations')
+    return response.conversations || []
   }
 
   // Health check

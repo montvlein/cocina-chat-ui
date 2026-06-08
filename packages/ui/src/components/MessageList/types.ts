@@ -6,6 +6,8 @@ export interface Message {
   timestamp?: Date | string;
   createdAt?: Date | string;
   isSystem?: boolean;
+  status?: 'pending' | 'sent' | 'delivered' | 'error';
+  isRead?: boolean;
 }
 
 export interface MessageListProps {
@@ -15,4 +17,6 @@ export interface MessageListProps {
   isLoading?: boolean;
   hasMore?: boolean;
   onLoadMore?: () => void;
+  // Context menu props for private chat
+  onUserRightClick?: (userId: string, username: string, event: MouseEvent) => void;
 }

@@ -1,6 +1,6 @@
 // UI Components exports
 export { default as ChannelList } from './components/ChannelList';
-export type { Channel, ChannelListProps } from './components/ChannelList/types';
+export type { Channel, ChannelListProps, CurrentUser, UserPresenceStatus } from './components/ChannelList/types';
 
 export { default as MessageList } from './components/MessageList';
 export type { Message, MessageListProps } from './components/MessageList/types';

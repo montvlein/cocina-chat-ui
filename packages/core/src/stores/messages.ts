@@ -20,6 +20,14 @@ function sortMessagesAsc(messages: Message[]): Message[] {
   })
 }
 
+function normalizeHistoryMessage(message: Message): Message {
+  return {
+    ...message,
+    isRead: message.isRead === true,
+    status: message.status ?? 'delivered',
+  }
+}
+
 function mergeMessages(existing: Message[], incoming: Message[]): Message[] {
   const byId = new Map<string, Message>()
   for (const msg of [...existing, ...incoming]) {
@@ -59,6 +67,7 @@ class MessageStore {
     contentType = 'text',
     senderId?: string,
     senderName?: string,
+    receiverId?: string,
   ): Promise<Message | null> {
     const localID = crypto.randomUUID()
 
@@ -85,10 +94,12 @@ class MessageStore {
         throw new Error('API client not initialized')
       }
 
-      const saved = await this.apiClient.sendMessage(channelID, content, contentType)
+      const saved = await this.apiClient.sendMessage(channelID, content, contentType, receiverId)
       const enriched = {
         ...saved,
         senderName: saved.senderName || senderName || '',
+        status: 'sent' as const,
+        isRead: false,
       }
 
       this.state.messages = {
@@ -97,6 +108,19 @@ class MessageStore {
           .map(m => m.id === localID ? enriched : m),
       }
       delete this.state.pending[localID]
+
+      window.setTimeout(() => {
+        const current = this.state.messages[channelID]
+        if (!current) return
+        this.state.messages = {
+          ...this.state.messages,
+          [channelID]: current.map(m =>
+            m.id === enriched.id && !m.isRead && m.status === 'sent'
+              ? { ...m, status: 'delivered' as const }
+              : m,
+          ),
+        }
+      }, 500)
 
       return enriched
     } catch (error) {
@@ -123,8 +147,9 @@ class MessageStore {
 
     try {
       const response = await this.apiClient.getMessageHistory(channelId, limit)
+      const history = response.messages.map(normalizeHistoryMessage)
       const pending = Object.values(this.state.pending).filter(m => m.channelId === channelId)
-      this.state.messages[channelId] = mergeMessages(response.messages, [
+      this.state.messages[channelId] = mergeMessages(history, [
         ...(this.state.messages[channelId] || []),
         ...pending,
       ])
@@ -164,7 +189,8 @@ class MessageStore {
 
     try {
       const response = await this.apiClient.getMessageHistory(channelId, limit, oldestId)
-      this.state.messages[channelId] = mergeMessages(current, response.messages)
+      const history = response.messages.map(normalizeHistoryMessage)
+      this.state.messages[channelId] = mergeMessages(current, history)
 
       this.channelMeta[channelId] = {
         hasMore: response.hasMore,
