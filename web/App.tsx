@@ -4,6 +4,8 @@ import {
   WSManager,
   messageStore,
   typingManager,
+  normalizeApiBaseUrl,
+  resolveWsUrl,
   type ApiChannel,
   type OrgMembership,
   type Workspace,
@@ -25,10 +27,13 @@ interface Channel {
   participantId?: string
 }
 
-const SERVER_CONFIG = {
-  httpUrl: import.meta.env.VITE_API_URL || 'http://localhost:8090',
-  wsUrl: import.meta.env.VITE_WS_URL || 'ws://localhost:8090',
-}
+// Discovery/central URL: auth + GET /orgs (opción 4.3 fase MVP+1)
+const DISCOVERY_URL = normalizeApiBaseUrl(
+  import.meta.env.VITE_DISCOVERY_URL ||
+  import.meta.env.VITE_API_URL ||
+  'http://localhost:8090',
+)
+const WS_OVERRIDE = import.meta.env.VITE_WS_URL
 
 const STORAGE_KEYS = {
   activeOrgId: 'cocina_active_org_id',
@@ -39,19 +44,6 @@ const STORAGE_KEYS = {
 function parsePresence(status?: string): UserPresenceStatus {
   if (status === 'offline' || status === 'dnd') return status
   return 'available'
-}
-
-function normalizeApiBaseUrl(serverUrl?: string): string {
-  const raw = (serverUrl || SERVER_CONFIG.httpUrl).replace(/\/$/, '')
-  return raw.replace(/\/api\/v1$/, '')
-}
-
-function resolveWsUrl(httpBaseUrl: string): string {
-  const base = normalizeApiBaseUrl(httpBaseUrl)
-  if (import.meta.env.VITE_WS_URL) {
-    return import.meta.env.VITE_WS_URL
-  }
-  return base.replace(/^http/, 'ws')
 }
 
 function mapApiChannel(ch: ApiChannel): Channel {
@@ -74,7 +66,7 @@ function mapOrgMembership(m: OrgMembership): OrganizationOption {
 }
 
 function App() {
-  const apiClient = new ApiClient({ baseUrl: SERVER_CONFIG.httpUrl })
+  const apiClient = new ApiClient({ baseUrl: DISCOVERY_URL })
   messageStore.setApiClient(apiClient)
 
   const [state, setState] = createSignal<AppState>({
@@ -85,7 +77,7 @@ function App() {
   })
 
   let wsManager: WSManager | null = null
-  let wsBaseUrl = SERVER_CONFIG.wsUrl
+  let wsBaseUrl = resolveWsUrl(DISCOVERY_URL, WS_OVERRIDE)
 
   const [messagesRevision, setMessagesRevision] = createSignal(0)
   const [historyRevision, setHistoryRevision] = createSignal(0)
@@ -187,9 +179,9 @@ function App() {
 
     setSessionLoading(true)
     try {
-      const httpBase = normalizeApiBaseUrl(org.serverUrl)
+      const httpBase = normalizeApiBaseUrl(org.serverUrl || DISCOVERY_URL)
       apiClient.setBaseUrl(httpBase)
-      wsBaseUrl = resolveWsUrl(httpBase)
+      wsBaseUrl = resolveWsUrl(httpBase, WS_OVERRIDE)
 
       setActiveOrgId(org.id)
       localStorage.setItem(STORAGE_KEYS.activeOrgId, org.id)
@@ -228,6 +220,7 @@ function App() {
   }
 
   const loadOrganizations = async (preferredOrgId?: string) => {
+    apiClient.setBaseUrl(DISCOVERY_URL)
     const memberships = await apiClient.getOrgs()
     const orgOptions = memberships.map(mapOrgMembership)
     setOrganizations(orgOptions)
@@ -386,6 +379,7 @@ function App() {
     try {
       wsManager?.disconnect()
       wsManager = new WSManager()
+      wsManager.setSessionScope(activeOrgId() || 'default')
       typingManager.setWSManager(wsManager)
 
       wsManager.connect({
@@ -643,7 +637,7 @@ function App() {
         fallback={
           <div class="auth-container">
             <h1>Cocina Chat</h1>
-            <p style="color:var(--muted);font-size:14px">Server: {SERVER_CONFIG.httpUrl}</p>
+            <p style="color:var(--muted);font-size:14px">Discovery: {DISCOVERY_URL}</p>
             <AuthForm
               onLogin={handleLogin}
               onRegister={handleRegister}
