@@ -91,6 +91,8 @@ function App() {
   const [memberPresence, setMemberPresence] = createSignal<Record<string, UserPresenceStatus>>({})
   const [sessionLoading, setSessionLoading] = createSignal(false)
   const [typingUsers, setTypingUsers] = createSignal<Record<string, Set<string>>>({})
+  const [inviteToken, setInviteToken] = createSignal<string | null>(null)
+  const [inviteOrgName, setInviteOrgName] = createSignal<string | null>(null)
 
   const applyUserProfile = (user: any) => {
     if (user?.presenceStatus) {
@@ -518,6 +520,28 @@ function App() {
   }
 
   onMount(async () => {
+    const params = new URLSearchParams(window.location.search)
+    const urlToken = params.get('token')
+    if (urlToken) {
+      localStorage.setItem('cocina_token', urlToken)
+      window.history.replaceState({}, '', window.location.pathname)
+    }
+
+    const invite = params.get('invite')
+    if (invite) {
+      setInviteToken(invite)
+      window.history.replaceState({}, '', window.location.pathname)
+      try {
+        const res = await fetch(`${DISCOVERY_URL}/api/v1/invitations/${encodeURIComponent(invite)}`)
+        const body = await res.json()
+        if (body.data?.valid) {
+          setInviteOrgName(body.data.org_name)
+        }
+      } catch (err) {
+        console.error('[Invite] Preview failed:', err)
+      }
+    }
+
     const token = localStorage.getItem('cocina_token')
     if (!token) return
 
@@ -555,9 +579,11 @@ function App() {
 
   const handleRegister = async (email: string, username: string, password: string) => {
     try {
-      const auth = await apiClient.register(email, username, password)
+      const auth = await apiClient.register(email, username, password, inviteToken() || undefined)
       apiClient.setToken(auth.accessToken)
       localStorage.setItem('cocina_token', auth.accessToken)
+      setInviteToken(null)
+      setInviteOrgName(null)
       await bootstrapAuthenticatedSession(auth.accessToken, auth.user)
     } catch (err) {
       console.error('[Auth] Registration failed:', err)
@@ -637,10 +663,14 @@ function App() {
         fallback={
           <div class="auth-container">
             <h1>Cocina Chat</h1>
+            <Show when={inviteOrgName()}>
+              <p style="color:var(--muted);font-size:14px">Invitación a: {inviteOrgName()}</p>
+            </Show>
             <p style="color:var(--muted);font-size:14px">Discovery: {DISCOVERY_URL}</p>
             <AuthForm
               onLogin={handleLogin}
               onRegister={handleRegister}
+              startInRegister={!!inviteToken()}
             />
           </div>
         }
@@ -688,8 +718,9 @@ function App() {
 function AuthForm(props: {
   onLogin: (email: string, password: string) => void
   onRegister: (email: string, username: string, password: string) => void
+  startInRegister?: boolean
 }) {
-  const [isRegister, setIsRegister] = createSignal(false)
+  const [isRegister, setIsRegister] = createSignal(props.startInRegister ?? false)
   const [email, setEmail] = createSignal('')
   const [password, setPassword] = createSignal('')
   const [username, setUsername] = createSignal('')

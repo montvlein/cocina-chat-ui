@@ -6,7 +6,7 @@ interface WsManagerConfig {
   token?: string
 }
 
-const LAST_SEQ_KEY = 'cocina_ws_last_seq'
+import { lastSeqStorageKey } from './org-session'
 
 class WSManager {
   private ws: WebSocket | null = null
@@ -16,12 +16,16 @@ class WSManager {
   private _serverUrl = 'http://localhost:8090'
   private _token?: string
   private _lastSeq = 0
+  private _sessionScope = 'default'
 
-  constructor() {
-    const stored = localStorage.getItem(LAST_SEQ_KEY)
-    if (stored) {
-      this._lastSeq = parseInt(stored, 10) || 0
-    }
+  setSessionScope(orgId: string): void {
+    this._sessionScope = orgId || 'default'
+    const stored = localStorage.getItem(lastSeqStorageKey(this._sessionScope))
+    this._lastSeq = stored ? parseInt(stored, 10) || 0 : 0
+  }
+
+  get sessionScope(): string {
+    return this._sessionScope
   }
 
   connect(config?: WsManagerConfig): void {
@@ -65,7 +69,7 @@ class WSManager {
 
         if (event.seq !== undefined) {
           this._lastSeq = event.seq
-          localStorage.setItem(LAST_SEQ_KEY, String(event.seq))
+          localStorage.setItem(lastSeqStorageKey(this._sessionScope), String(event.seq))
         }
 
         const handlers = this.listeners.get(op)

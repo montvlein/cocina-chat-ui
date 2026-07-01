@@ -1,17 +1,62 @@
-import { Component, For, Show, createEffect, createMemo, createSignal } from 'solid-js'
+import { Component, For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
 import ChannelList from '../ChannelList'
 import MessageList from '../MessageList'
 import MessageInput from '../MessageInput'
 import RightPanel from '../RightPanel'
-import { IconMore, IconSearch, IconUsers } from '../Icons'
+import { IconChevronLeft, IconMore, IconSearch, IconUsers } from '../Icons'
 import { getAvatarStyle, getInitials } from '../../utils/avatars'
 import type { ChatProps } from './types'
+
+const MOBILE_BREAKPOINT = 768
+
+function useIsMobile() {
+  const [isMobile, setIsMobile] = createSignal(false)
+
+  onMount(() => {
+    const mq = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT}px)`)
+    const update = () => setIsMobile(mq.matches)
+    update()
+    mq.addEventListener('change', update)
+    onCleanup(() => mq.removeEventListener('change', update))
+  })
+
+  return isMobile
+}
 
 const Chat: Component<ChatProps> = (props) => {
   let messagesEl: HTMLDivElement | undefined
   let loadingMore = false
   let previousMessageCount = 0
   const [showRightPanel, setShowRightPanel] = createSignal(false)
+  const isMobile = useIsMobile()
+  const [mobileView, setMobileView] = createSignal<'list' | 'chat'>('list')
+
+  createEffect(() => {
+    if (!isMobile()) {
+      setMobileView('chat')
+    }
+  })
+
+  const handleSelectChannel = (channelId: string) => {
+    props.onSelectChannel?.(channelId)
+    if (isMobile()) {
+      setMobileView('chat')
+      setShowRightPanel(false)
+    }
+  }
+
+  const showChannelList = () => !isMobile() || mobileView() === 'list'
+  const showConversation = () => !isMobile() || mobileView() === 'chat'
+
+  const containerClass = () => {
+    const classes = ['chat-container']
+    if (isMobile()) {
+      classes.push('is-mobile')
+      classes.push(mobileView() === 'list' ? 'mobile-view-list' : 'mobile-view-chat')
+    }
+    if (showRightPanel()) classes.push('members-open')
+    return classes.join(' ')
+  }
 
   const memberPreview = createMemo((): Array<[string, string]> => {
     const seen = new Map<string, string>()
@@ -66,23 +111,40 @@ const Chat: Component<ChatProps> = (props) => {
   const toggleMembersPanel = () => setShowRightPanel(open => !open)
 
   return (
-    <div class="chat-container">
-      <ChannelList
-        channels={props.channels}
-        organizations={props.organizations}
-        activeOrgId={props.activeOrgId}
-        onSelectOrg={props.onSelectOrg}
-        selectedChannelId={props.channel.id}
-        onSelectChannel={props.onSelectChannel}
-        currentUser={props.currentUser}
-        userStatus={props.userStatus}
-        memberPresence={props.memberPresence}
-        onStatusChange={props.onStatusChange}
-        onLogout={props.onLogout}
-      />
+    <div class={containerClass()}>
+      <Show when={showChannelList()}>
+        <ChannelList
+          channels={props.channels}
+          organizations={props.organizations}
+          activeOrgId={props.activeOrgId}
+          onSelectOrg={props.onSelectOrg}
+          selectedChannelId={props.channel.id}
+          onSelectChannel={handleSelectChannel}
+          currentUser={props.currentUser}
+          userStatus={props.userStatus}
+          memberPresence={props.memberPresence}
+          onStatusChange={props.onStatusChange}
+          onLogout={props.onLogout}
+        />
+      </Show>
 
+      <Show when={showConversation()}>
       <main class="main">
         <div class="topbar">
+          <Show when={isMobile()}>
+            <button
+              type="button"
+              class="topbar-btn topbar-mobile-btn"
+              title="Canales"
+              aria-label="Volver a canales"
+              onClick={() => {
+                setMobileView('list')
+                setShowRightPanel(false)
+              }}
+            >
+              <IconChevronLeft />
+            </button>
+          </Show>
           <span
             class="topbar-hash"
             style={props.channel.isDirectMessage ? { 'font-size': '10px', color: 'var(--green)' } : undefined}
@@ -143,6 +205,15 @@ const Chat: Component<ChatProps> = (props) => {
           isTyping={props.isTyping}
         />
       </main>
+      </Show>
+
+      <Show when={showRightPanel() && isMobile()}>
+        <div
+          class="mobile-overlay"
+          onClick={() => setShowRightPanel(false)}
+          aria-hidden="true"
+        />
+      </Show>
 
       <Show when={showRightPanel()}>
         <RightPanel
@@ -151,6 +222,7 @@ const Chat: Component<ChatProps> = (props) => {
           channelName={props.channel.name}
           userStatus={props.userStatus}
           memberPresence={props.memberPresence}
+          onClose={isMobile() ? () => setShowRightPanel(false) : undefined}
         />
       </Show>
     </div>

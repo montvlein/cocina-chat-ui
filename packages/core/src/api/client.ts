@@ -124,10 +124,12 @@ class ApiClient {
   }
 
   // Authentication endpoints
-  async register(email: string, username: string, password: string): Promise<AuthResponse> {
+  async register(email: string, username: string, password: string, inviteToken?: string): Promise<AuthResponse> {
+    const body: Record<string, string> = { email, username, password }
+    if (inviteToken) body.invite_token = inviteToken
     return this.request('/api/v1/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ email, username, password }),
+      body: JSON.stringify(body),
     })
   }
 

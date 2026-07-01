@@ -1,5 +1,5 @@
 import { Component, For, Show, createMemo } from 'solid-js'
-import { IconUsers } from '../Icons'
+import { IconClose, IconUsers } from '../Icons'
 import { getAvatarStyle, getInitials } from '../../utils/avatars'
 import { PRESENCE_COLORS, PRESENCE_LABELS, type UserPresenceStatus } from '../../utils/presence'
 import type { Message } from '../MessageList/types'
@@ -10,6 +10,7 @@ export interface RightPanelProps {
   channelName?: string
   userStatus?: UserPresenceStatus
   memberPresence?: Record<string, UserPresenceStatus>
+  onClose?: () => void
 }
 
 interface Member {
@@ -53,7 +54,18 @@ const RightPanel: Component<RightPanelProps> = (props) => {
     <aside class="right-panel">
       <div class="rp-header">
         <IconUsers size="sm" />
-        Miembros del canal
+        <span class="rp-header-title">Miembros del canal</span>
+        <Show when={props.onClose}>
+          <button
+            type="button"
+            class="topbar-btn rp-close-btn"
+            title="Cerrar"
+            aria-label="Cerrar panel"
+            onClick={() => props.onClose?.()}
+          >
+            <IconClose size="sm" />
+          </button>
+        </Show>
       </div>
 
       <div class="rp-section">

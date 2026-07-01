@@ -48,6 +48,27 @@ export const IconChevronDown: Component<IconProps> = (props) => (
   </svg>
 )
 
+export const IconChevronLeft: Component<IconProps> = (props) => (
+  <svg class={`${sizeClass(props.size)} ${props.class || ''}`} viewBox="0 0 24 24">
+    <polyline points="15 18 9 12 15 6" />
+  </svg>
+)
+
+export const IconMenu: Component<IconProps> = (props) => (
+  <svg class={`${sizeClass(props.size)} ${props.class || ''}`} viewBox="0 0 24 24">
+    <line x1="4" y1="6" x2="20" y2="6" />
+    <line x1="4" y1="12" x2="20" y2="12" />
+    <line x1="4" y1="18" x2="20" y2="18" />
+  </svg>
+)
+
+export const IconClose: Component<IconProps> = (props) => (
+  <svg class={`${sizeClass(props.size)} ${props.class || ''}`} viewBox="0 0 24 24">
+    <line x1="18" y1="6" x2="6" y2="18" />
+    <line x1="6" y1="6" x2="18" y2="18" />
+  </svg>
+)
+
 export const IconBell: Component<IconProps> = (props) => (
   <svg class={`${sizeClass(props.size)} ${props.class || ''}`} viewBox="0 0 24 24">
     <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
